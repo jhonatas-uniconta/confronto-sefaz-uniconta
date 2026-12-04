@@ -365,7 +365,7 @@ export function parseMonetaryToCentsStrict(
   if (typeof rawValue === 'number') {
     if (!Number.isFinite(rawValue)) return NaN;
     const cents = Math.round(rawValue * 100);
-    return Number.isSafeInteger(cents) ? cents : NaN;
+    return Number.isSafeInteger(cents) ? (cents === 0 ? 0 : cents) : NaN;
   }
 
   const candidate =

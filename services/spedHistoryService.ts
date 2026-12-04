@@ -2,6 +2,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   ConsultaSpedHeader,
   ResultadoSpedRow,
+  SITUACAO_SPED_LABELS,
+  SituacaoSpedCode,
   SpedConfrontoSummary,
   SpedConsultaPayload,
   SpedHistoryFilters,
@@ -66,10 +68,18 @@ export function sanitizeResultadosPayload(
     data_documento: item.data_documento ?? null,
     cliente_nome: item.cliente_nome ?? null,
     chave_nfe: item.chave_nfe ?? null,
-    valor_dominio_centavos: item.valor_dominio_centavos ?? null,
-    valor_c100_centavos: item.valor_c100_centavos ?? null,
-    valor_c190_centavos: item.valor_c190_centavos ?? null,
-    diferenca_centavos: Number(item.diferenca_centavos),
+    valor_dominio_centavos:
+      item.valor_dominio_centavos === 0 ? 0 : item.valor_dominio_centavos ?? null,
+    valor_c100_centavos:
+      item.valor_c100_centavos === 0 ? 0 : item.valor_c100_centavos ?? null,
+    valor_c190_centavos:
+      item.valor_c190_centavos === 0 ? 0 : item.valor_c190_centavos ?? null,
+    diferenca_centavos:
+      typeof item.diferenca_centavos === 'number'
+        ? item.diferenca_centavos === 0
+          ? 0
+          : item.diferenca_centavos
+        : Number.NaN,
     situacao: item.situacao,
     cod_sit_sped: item.cod_sit_sped ?? null,
     linha_dominio: item.linha_dominio ?? null,
@@ -79,6 +89,160 @@ export function sanitizeResultadosPayload(
       ? [...item.cfops_encontrados]
       : [],
   }));
+}
+
+export interface SpedValidationIssue {
+  index: number;
+  numero_nota: string;
+  serie: string;
+  situacao: string;
+  reason: string;
+}
+
+export interface SpedPreRpcValidationResult {
+  valid: boolean;
+  issues: SpedValidationIssue[];
+  errorMessage: string | null;
+}
+
+function isValidNullableSafeInt(value: unknown): value is number | null | undefined {
+  if (value === null || value === undefined) return true;
+  return typeof value === 'number' && Number.isSafeInteger(value);
+}
+
+/**
+ * Valida todos os itens de p_resultados antes da chamada RPC salvar_confronto_sped:
+ * - Garante que campos monetários não sejam inválidos (NaN, float, string, etc.)
+ * - Garante diferenca_centavos consistente com (valor_dominio_centavos ?? 0) - (valor_c190_centavos ?? 0)
+ * - Valida a restrição resultados_sped_check: valor_dominio_centavos IS NOT NULL OR valor_c100_centavos IS NOT NULL
+ * Nunca descarta notas nem inventa valores zero ausentes.
+ */
+export function validateResultadosForRpc(
+  resultados: SpedResultadoPayload[]
+): SpedPreRpcValidationResult {
+  if (!Array.isArray(resultados)) {
+    return {
+      valid: false,
+      issues: [],
+      errorMessage: 'Lista de resultados inválida para salvamento no histórico.',
+    };
+  }
+
+  const issues: SpedValidationIssue[] = [];
+
+  for (let i = 0; i < resultados.length; i++) {
+    const item = resultados[i];
+    const numeroNota = String(item?.numero_nota ?? '').trim();
+    const serie = String(item?.serie ?? '');
+    const situacaoRaw = String(item?.situacao ?? '').trim();
+    const situacaoLabel =
+      situacaoRaw && situacaoRaw in SITUACAO_SPED_LABELS
+        ? SITUACAO_SPED_LABELS[situacaoRaw as SituacaoSpedCode]
+        : null;
+    const idPrefix = `Nota ${numeroNota || '(sem número)'}, Série "${serie}", Situação ${situacaoRaw || '(sem situação)'}${situacaoLabel ? ` (${situacaoLabel})` : ''}`;
+
+    if (!situacaoLabel) {
+      issues.push({
+        index: i,
+        numero_nota: numeroNota,
+        serie,
+        situacao: situacaoRaw,
+        reason: `${idPrefix}: situação do confronto inválida.`,
+      });
+    }
+
+    const domValid = isValidNullableSafeInt(item?.valor_dominio_centavos);
+    const c100Valid = isValidNullableSafeInt(item?.valor_c100_centavos);
+    const c190Valid = isValidNullableSafeInt(item?.valor_c190_centavos);
+    const diffValid =
+      typeof item?.diferenca_centavos === 'number' &&
+      Number.isSafeInteger(item.diferenca_centavos);
+
+    if (!domValid) {
+      issues.push({
+        index: i,
+        numero_nota: numeroNota,
+        serie,
+        situacao: situacaoRaw,
+        reason: `${idPrefix}: valor_dominio_centavos inválido (esperado inteiro em centavos ou null).`,
+      });
+    }
+    if (!c100Valid) {
+      issues.push({
+        index: i,
+        numero_nota: numeroNota,
+        serie,
+        situacao: situacaoRaw,
+        reason: `${idPrefix}: valor_c100_centavos inválido (esperado inteiro em centavos ou null).`,
+      });
+    }
+    if (!c190Valid) {
+      issues.push({
+        index: i,
+        numero_nota: numeroNota,
+        serie,
+        situacao: situacaoRaw,
+        reason: `${idPrefix}: valor_c190_centavos inválido (esperado inteiro em centavos ou null).`,
+      });
+    }
+    if (!diffValid) {
+      issues.push({
+        index: i,
+        numero_nota: numeroNota,
+        serie,
+        situacao: situacaoRaw,
+        reason: `${idPrefix}: diferenca_centavos inválido (esperado inteiro em centavos).`,
+      });
+    }
+
+    if (domValid && c190Valid && diffValid) {
+      const expectedRaw =
+        (item.valor_dominio_centavos ?? 0) - (item.valor_c190_centavos ?? 0);
+      const expectedDiff = expectedRaw === 0 ? 0 : expectedRaw;
+      if (item.diferenca_centavos !== expectedDiff) {
+        issues.push({
+          index: i,
+          numero_nota: numeroNota,
+          serie,
+          situacao: situacaoRaw,
+          reason: `${idPrefix}: diferenca_centavos (${item.diferenca_centavos}) diverge do cálculo esperado (${expectedDiff}).`,
+        });
+      }
+    }
+
+    if (domValid && c100Valid) {
+      const domAbsent =
+        item.valor_dominio_centavos === null || item.valor_dominio_centavos === undefined;
+      const c100Absent =
+        item.valor_c100_centavos === null || item.valor_c100_centavos === undefined;
+      if (domAbsent && c100Absent) {
+        issues.push({
+          index: i,
+          numero_nota: numeroNota,
+          serie,
+          situacao: situacaoRaw,
+          reason: `${idPrefix}: valor_dominio_centavos e valor_c100_centavos estão ambos ausentes (null), violando a restrição resultados_sped_check.`,
+        });
+      }
+    }
+  }
+
+  if (issues.length === 0) {
+    return { valid: true, issues: [], errorMessage: null };
+  }
+
+  const preview = issues
+    .slice(0, 5)
+    .map((issue) => issue.reason)
+    .join(' | ');
+  const suffix =
+    issues.length > 5 ? ` (+${issues.length - 5} ocorrência(s) adicional(is))` : '';
+
+  return {
+    valid: false,
+    issues,
+    errorMessage: `Validação pré-salvamento falhou para ${issues.length} item(ns): ${preview}${suffix}`,
+  };
 }
 
 function normalizeHeaderRow(row: any): ConsultaSpedHeader {
@@ -232,6 +396,16 @@ export async function saveConfrontoSpedRpc(params: {
     return {
       success: false,
       error: 'A quantidade de itens deve estar entre 1 e 100.000 para salvamento no histórico.',
+    };
+  }
+
+  const validation = validateResultadosForRpc(params.resultados);
+  if (!validation.valid) {
+    return {
+      success: false,
+      error:
+        validation.errorMessage ||
+        'Os resultados do confronto não atendem aos requisitos de validação antes do salvamento.',
     };
   }
 

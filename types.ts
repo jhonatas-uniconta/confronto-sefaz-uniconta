@@ -228,6 +228,8 @@ export interface SpedC100Record {
   chaveNfe: string | null;
   dataDocumento: string | null; // YYYY-MM-DD
   vlDocCentavos: number | null;
+  invalidVlDocRaw?: string;
+  invalidVlOprDetails?: Array<{ linha: number; cfop: string; raw: string }>;
   c190List: SpedC190Record[];
 }
 

@@ -202,10 +202,29 @@ export function confrontarDominioSped(params: {
     );
   }
 
-  // Escopo do Domínio: filtrar pelo CFOP selecionado caso a planilha contenha coluna CFOP
+  // Escopo do Domínio: filtrar pelo CFOP selecionado caso a planilha contenha coluna CFOP,
+  // preservando linhas sem CFOP (ex.: canceladas com 0,00) que correspondam a notas válidas/especiais do SPED
+  const specialOrTargetSpedKeys = new Set<string>();
+  for (const c100 of sped.c100Saidas) {
+    const isSpecial =
+      c100.codSit === '02' ||
+      c100.codSit === '03' ||
+      c100.codSit === '04' ||
+      c100.codSit === '05';
+    const hasTarget = c100.c190List.some((x) => x.cfop === targetCfop);
+    if (isSpecial || hasTarget) {
+      specialOrTargetSpedKeys.add(makeDocKey(c100.numeroNota, c100.serie));
+    }
+  }
+
   const hasAnyCfopInDominio = dominio.notas.some((n) => n.cfop !== null);
   const dominioScoped = hasAnyCfopInDominio
-    ? dominio.notas.filter((n) => n.cfop === targetCfop)
+    ? dominio.notas.filter(
+        (n) =>
+          n.cfop === targetCfop ||
+          (n.cfop === null &&
+            specialOrTargetSpedKeys.has(makeDocKey(n.numeroNota, n.serie)))
+      )
     : dominio.notas;
 
   const dominioByKey = new Map<string, DominioSaidaNota[]>();
@@ -349,6 +368,21 @@ export function confrontarDominioSped(params: {
       }
     }
 
+    if (firstSped?.invalidVlDocRaw !== undefined) {
+      blockingReasons.push(
+        `Nota ${numeroNota} Série "${serie}": VL_DOC inválido no SPED ("${firstSped.invalidVlDocRaw}").`
+      );
+    }
+
+    const invalidTargetC190 = firstSped?.invalidVlOprDetails?.find(
+      (detail) => detail.cfop === targetCfop
+    );
+    if (invalidTargetC190) {
+      blockingReasons.push(
+        `Nota ${numeroNota} Série "${serie}": VL_OPR inválido no C190 do SPED na linha ${invalidTargetC190.linha} ("${invalidTargetC190.raw}").`
+      );
+    }
+
     const valorDominio = hasDupDom
       ? null
       : firstDom
@@ -366,7 +400,8 @@ export function confrontarDominioSped(params: {
         ? targetC190s.reduce((acc, item) => acc + item.vlOprCentavos, 0)
         : null;
 
-    const diferenca = (valorDominio ?? 0) - (valorC190 ?? 0);
+    const rawDiferenca = (valorDominio ?? 0) - (valorC190 ?? 0);
+    const diferenca = rawDiferenca === 0 ? 0 : rawDiferenca;
 
     if (
       (valorDominio !== null && !Number.isSafeInteger(valorDominio)) ||

@@ -25,6 +25,7 @@ import {
   listConsultasSped,
   sanitizeResultadosPayload,
   saveConfrontoSpedRpc,
+  validateResultadosForRpc,
 } from '../services/spedHistoryService';
 
 function buildSheetAoA(): any[][] {
@@ -533,3 +534,295 @@ test('reutiliza UUID/payload na nova tentativa RPC, valida releitura e pagina > 
     { from: 1000, to: 1999 },
   ]);
 });
+
+function createRpcCapturingClient(consultaId = '22222222-2222-4222-8222-222222222222') {
+  const rpcCalls: Array<{ fn: string; args: any }> = [];
+
+  const client: any = {
+    rpc: async (fn: string, args: any) => {
+      rpcCalls.push({ fn, args });
+      return { data: consultaId, error: null };
+    },
+    from: (table: string) => {
+      if (table === 'consultas_sped') {
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          single: async () => ({
+            data: {
+              id: consultaId,
+              execucao_id: 'exec-zero-test',
+              criado_em: '2026-12-01T12:00:00Z',
+              criado_por: 'user-1',
+              responsavel_nome: 'Operador',
+              empresa_nome: 'EMPRESA TESTE',
+              empresa_cnpj: '12345678000199',
+              competencia_inicio: '2026-11-01',
+              competencia_fim: '2026-11-30',
+              cfop: '6105',
+              arquivo_dominio_nome: 'Saidas.xlsx',
+              arquivo_sped_nome: 'SPED.txt',
+              versao_algoritmo: '1.0.0',
+              quantidade_notas_dominio: 0,
+              quantidade_notas_sped: 0,
+              quantidade_divergencias_financeiras: 0,
+              quantidade_revisao: 0,
+              quantidade_canceladas_sem_impacto: 0,
+              total_dominio_centavos: 0,
+              total_c100_centavos: 0,
+              total_c190_centavos: 0,
+              diferenca_centavos: 0,
+            },
+            error: null,
+          }),
+        };
+        return chain;
+      }
+      throw new Error(`Tabela inesperada: ${table}`);
+    },
+  };
+
+  return { client, rpcCalls };
+}
+
+test('preserva zero estrito, null ausente e valores positivos no payload exato da RPC salvar_confronto_sped', async () => {
+  // Cenários em um confronto completo:
+  // 1) Nota 100: Domínio = 0,00 | SPED C100 = 0,00 | SPED C190 = 0,00 (ambos zero)
+  // 2) Nota 101: Cancelada no Domínio com 0,00 e CFOP em branco | SPED COD_SIT=02 sem VL_DOC (Domínio 0, C100 null)
+  // 3) Nota 102: Ausente no Domínio | SPED COD_SIT=02 com VL_DOC=0,00 (Domínio null, C100 0)
+  // 4) Nota 103: Valores positivos (Domínio 150,00 | C100 150,00 | C190 120,00 | dif 30,00)
+  const domAoa: any[][] = [
+    ['EMPRESA: EMPRESA ZERO TESTE LTDA', '', '', 'CNPJ: 12.345.678/0001-99'],
+    ['Período: 01/11/2026 a 30/11/2026'],
+    ['Nota', 'Série', 'Emissão', 'Cliente', 'CFOP', 'Valor Contábil'],
+    ['100', '1', '10/11/2026', 'NOTA ZERO AMBOS', '6105', '0,00'],
+    ['101', '0', '11/11/2026', 'CANCELADA', '', 0],
+    ['103', '2', '12/11/2026', 'CLIENTE POSITIVO', '6105', '150,00'],
+  ];
+
+  const spedTxt = [
+    '|0000|018|0|01112026|30112026|EMPRESA ZERO TESTE LTDA|12345678000199||PE|',
+    '|C100|1|0|P1|55|00|1|100||10112026|10112026|0,00|',
+    '|C190|000|6105|0|0,00|',
+    '|C100|1|0||55|02|0|101||11112026|||',
+    '|C100|1|0||55|02|1|102||11112026||0,00|',
+    '|C100|1|0|P2|55|00|2|103||12112026|12112026|150,00|',
+    '|C190|000|6105|12|120,00|',
+  ].join('\n');
+
+  const execRes = confrontarDominioSped({
+    dominio: parseDominioSaidasWorkbook(buildWorkbookBytes(domAoa, 'xlsx'), 'Saidas.xlsx'),
+    sped: parseSpedTxt(spedTxt),
+    cfop: '6105',
+    arquivoDominioNome: 'Saidas.xlsx',
+    arquivoSpedNome: 'SPED.txt',
+  });
+
+  assert.equal(execRes.hasBlockingAmbiguity, false);
+  assert.equal(execRes.resultados.length, 4);
+
+  const { client, rpcCalls } = createRpcCapturingClient();
+  const saveRes = await saveConfrontoSpedRpc({
+    execucaoId: 'exec-zero-ok',
+    consulta: execRes.consulta,
+    resultados: sanitizeResultadosPayload(execRes.resultados),
+    client,
+  });
+
+  assert.equal(saveRes.success, true);
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].fn, 'salvar_confronto_sped');
+
+  const pResultados = rpcCalls[0].args.p_resultados as any[];
+  assert.equal(pResultados.length, 4);
+
+  const expectedKeys = [
+    'numero_nota',
+    'serie',
+    'modelo',
+    'data_documento',
+    'cliente_nome',
+    'chave_nfe',
+    'valor_dominio_centavos',
+    'valor_c100_centavos',
+    'valor_c190_centavos',
+    'diferenca_centavos',
+    'situacao',
+    'cod_sit_sped',
+    'linha_dominio',
+    'linha_c100',
+    'linhas_c190',
+    'cfops_encontrados',
+  ].sort();
+
+  for (const row of pResultados) {
+    assert.deepEqual(Object.keys(row).sort(), expectedKeys);
+  }
+
+  const byNota = (n: string) => pResultados.find((r) => r.numero_nota === n);
+
+  // 1) Ambos iguais a 0
+  assert.equal(byNota('100').valor_dominio_centavos, 0);
+  assert.equal(byNota('100').valor_c100_centavos, 0);
+  assert.equal(byNota('100').valor_c190_centavos, 0);
+  assert.equal(byNota('100').diferenca_centavos, 0);
+
+  // 2) Cancelada com 0 no Domínio e C100 sem VL_DOC -> 0 no Domínio e null no C100
+  assert.equal(byNota('101').serie, '0');
+  assert.equal(byNota('101').situacao, 'CANCELADA_SEM_IMPACTO');
+  assert.equal(byNota('101').valor_dominio_centavos, 0);
+  assert.equal(byNota('101').valor_c100_centavos, null);
+  assert.equal(byNota('101').valor_c190_centavos, null);
+  assert.equal(byNota('101').diferenca_centavos, 0);
+
+  // 3) Ausente no Domínio e C100 = 0
+  assert.equal(byNota('102').situacao, 'CANCELADA_SEM_IMPACTO');
+  assert.equal(byNota('102').valor_dominio_centavos, null);
+  assert.equal(byNota('102').valor_c100_centavos, 0);
+  assert.equal(byNota('102').valor_c190_centavos, null);
+  assert.equal(byNota('102').diferenca_centavos, 0);
+
+  // 4) Positivos preservados
+  assert.equal(byNota('103').valor_dominio_centavos, 15000);
+  assert.equal(byNota('103').valor_c100_centavos, 15000);
+  assert.equal(byNota('103').valor_c190_centavos, 12000);
+  assert.equal(byNota('103').diferenca_centavos, 3000);
+});
+
+test('bloqueia antes da RPC quando valor_dominio_centavos e valor_c100_centavos são ambos null, identificando nota, série e situação', async () => {
+  const domAoa: any[][] = [
+    ['EMPRESA: EMPRESA VALIDACAO LTDA', '', '', 'CNPJ: 12.345.678/0001-99'],
+    ['Período: 01/11/2026 a 30/11/2026'],
+    ['Nota', 'Série', 'Emissão', 'Cliente', 'CFOP', 'Valor Contábil'],
+    ['10', '1', '10/11/2026', 'CLIENTE NORMAL', '6105', '100,00'],
+  ];
+
+  // Nota 2001 (cancelada 02) sem Domínio e sem VL_DOC no SPED -> ambos null
+  const spedTxt = [
+    '|0000|018|0|01112026|30112026|EMPRESA VALIDACAO LTDA|12345678000199||PE|',
+    '|C100|1|0|P1|55|00|1|10||10112026|10112026|100,00|',
+    '|C190|000|6105|12|100,00|',
+    '|C100|1|0||55|02|3|2001||15112026|||',
+  ].join('\n');
+
+  const execRes = confrontarDominioSped({
+    dominio: parseDominioSaidasWorkbook(buildWorkbookBytes(domAoa, 'xlsx'), 'Saidas.xlsx'),
+    sped: parseSpedTxt(spedTxt),
+    cfop: '6105',
+    arquivoDominioNome: 'Saidas.xlsx',
+    arquivoSpedNome: 'SPED.txt',
+  });
+
+  // Nunca descarta a nota nem inventa 0
+  const cancelada = execRes.resultados.find((r) => r.numero_nota === '2001');
+  assert.ok(cancelada);
+  assert.equal(cancelada.valor_dominio_centavos, null);
+  assert.equal(cancelada.valor_c100_centavos, null);
+  assert.equal(cancelada.situacao, 'CANCELADA_SEM_IMPACTO');
+
+  const { client, rpcCalls } = createRpcCapturingClient();
+  const saveRes = await saveConfrontoSpedRpc({
+    execucaoId: 'exec-both-null',
+    consulta: execRes.consulta,
+    resultados: sanitizeResultadosPayload(execRes.resultados),
+    client,
+  });
+
+  assert.equal(saveRes.success, false);
+  assert.equal(rpcCalls.length, 0);
+  assert.ok(saveRes.error);
+  assert.match(saveRes.error, /2001/);
+  assert.match(saveRes.error, /Série "3"/);
+  assert.match(saveRes.error, /CANCELADA_SEM_IMPACTO/);
+  assert.match(saveRes.error, /resultados_sped_check/);
+});
+
+test('rejeita campo monetário inválido sem substituir por zero nem chamar a RPC', async () => {
+  const invalidPayload: any[] = [
+    {
+      numero_nota: '555',
+      serie: '0',
+      modelo: '55',
+      data_documento: '2026-11-10',
+      cliente_nome: 'CLIENTE',
+      chave_nfe: null,
+      valor_dominio_centavos: Number.NaN,
+      valor_c100_centavos: 1000,
+      valor_c190_centavos: 1000,
+      diferenca_centavos: 0,
+      situacao: 'CONFERENTE',
+      cod_sit_sped: '00',
+      linha_dominio: 5,
+      linha_c100: 10,
+      linhas_c190: [11],
+      cfops_encontrados: ['6105'],
+    },
+  ];
+
+  const validation = validateResultadosForRpc(invalidPayload);
+  assert.equal(validation.valid, false);
+  assert.equal(validation.issues.length, 1);
+  assert.equal(validation.issues[0].numero_nota, '555');
+  assert.equal(validation.issues[0].serie, '0');
+  assert.equal(validation.issues[0].situacao, 'CONFERENTE');
+
+  const { client, rpcCalls } = createRpcCapturingClient();
+  const saveRes = await saveConfrontoSpedRpc({
+    execucaoId: 'exec-invalid-field',
+    consulta: {
+      empresa_nome: 'EMPRESA TESTE',
+      empresa_cnpj: '12345678000199',
+      competencia_inicio: '2026-11-01',
+      competencia_fim: '2026-11-30',
+      cfop: '6105',
+      arquivo_dominio_nome: 'Saidas.xlsx',
+      arquivo_sped_nome: 'SPED.txt',
+      versao_algoritmo: '1.0.0',
+    },
+    resultados: invalidPayload,
+    client,
+  });
+
+  assert.equal(saveRes.success, false);
+  assert.equal(rpcCalls.length, 0);
+  assert.ok(saveRes.error?.includes('555'));
+
+  // sanitizeResultadosPayload não deve converter diferenca_centavos null/"" em 0
+  const sanitizedBadDiff = sanitizeResultadosPayload([
+    {
+      ...invalidPayload[0],
+      valor_dominio_centavos: 1000,
+      diferenca_centavos: null as any,
+    },
+  ]);
+  assert.equal(Number.isNaN(sanitizedBadDiff[0].diferenca_centavos), true);
+
+  // SPED com VL_DOC inválido não é tratado como ausente nem zerado no confronto
+  const spedBadVlDoc = parseSpedTxt(
+    [
+      '|0000|018|0|01112026|30112026|EMPRESA|12345678000199||PE|',
+      '|C100|1|0|P1|55|00|1|777||10112026|10112026|ABC|',
+      '|C190|000|6105|12|100,00|',
+    ].join('\n')
+  );
+  const domOk = parseDominioSaidasWorkbook(
+    buildWorkbookBytes(
+      [
+        ['Nota', 'Série', 'Emissão', 'Cliente', 'CFOP', 'Valor Contábil'],
+        ['777', '1', '10/11/2026', 'CLI', '6105', '100,00'],
+      ],
+      'xlsx'
+    ),
+    'Dom.xlsx'
+  );
+  const execBadSped = confrontarDominioSped({
+    dominio: domOk,
+    sped: spedBadVlDoc,
+    cfop: '6105',
+    arquivoDominioNome: 'Dom.xlsx',
+    arquivoSpedNome: 'SPED.txt',
+  });
+  assert.equal(execBadSped.hasBlockingAmbiguity, true);
+  assert.ok(execBadSped.blockingReasons.some((r) => r.includes('VL_DOC inválido')));
+});
+

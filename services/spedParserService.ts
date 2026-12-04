@@ -127,10 +127,12 @@ export function parseSpedTxt(input: ArrayBuffer | ArrayBufferView | string): Spe
 
       const vlDocRaw = (parts[12] || '').trim();
       let vlDocCentavos: number | null = null;
+      let invalidVlDocRaw: string | undefined;
       if (vlDocRaw !== '') {
         const parsed = parseMonetaryToCentsStrict(vlDocRaw);
         if (parsed === null || Number.isNaN(parsed)) {
           warnings.push(`Linha ${linha} (C100 Nota ${numeroNota || '?'}): VL_DOC inválido ("${vlDocRaw}").`);
+          invalidVlDocRaw = vlDocRaw;
           vlDocCentavos = null;
         } else {
           vlDocCentavos = parsed;
@@ -150,6 +152,8 @@ export function parseSpedTxt(input: ArrayBuffer | ArrayBufferView | string): Spe
         chaveNfe,
         dataDocumento,
         vlDocCentavos,
+        invalidVlDocRaw,
+        invalidVlOprDetails: [],
         c190List: [],
       };
       c100Saidas.push(activeC100);
@@ -170,6 +174,11 @@ export function parseSpedTxt(input: ArrayBuffer | ArrayBufferView | string): Spe
 
       if (vlOprParsed === null || Number.isNaN(vlOprParsed)) {
         warnings.push(`Linha ${linha} (C190 CFOP ${cfop}): VL_OPR inválido ("${vlOprRaw}").`);
+        activeC100.invalidVlOprDetails?.push({
+          linha,
+          cfop,
+          raw: vlOprRaw,
+        });
         continue;
       }
 
