@@ -1,0 +1,187 @@
+CONTRATO DO HISTORICO SPED — UNICONTA — v1
+
+Use este complemento junto aos prompts do modulo e da central de historicos,
+SOMENTE depois que o SQL Uniconta_Historico_SPED_v1.sql tiver sido aplicado
+com sucesso no Supabase existente.
+
+A estrutura abaixo JA EXISTE no Supabase. NAO crie, recrie ou altere tabelas,
+funcoes, permissoes ou politicas. Nao execute migracoes no banco.
+Implemente o frontend, os servicos e a navegacao usando este contrato.
+Nao modifique consultas_editais ou resultados_editais.
+O SQL fornecido e a referencia exata dos nomes e tipos.
+
+1. ESTRUTURA
+
+public.consultas_sped: cabecalhos e totais calculados pelo banco.
+public.resultados_sped: todas as notas do confronto, inclusive conferentes.
+public.execucoes_sped: controle interno de idempotencia. NAO consultar pelo frontend.
+
+Leitura compartilhada entre usuarios autenticados, como no historico de editais.
+NENHUMA insercao, atualizacao ou exclusao direta pelo frontend.
+Use a sessao Supabase ja existente. Nao exponha service_role.
+
+2. SALVAMENTO
+
+Chamar supabase.rpc('salvar_confronto_sped', {
+  p_execucao_id: identificadorUUID,
+  p_consulta: cabecalho,
+  p_resultados: resultados
+}).
+
+Retorno da RPC: UUID da consulta salva.
+O usuario e o nome do responsavel sao obtidos pelo banco a partir da sessao.
+Nao passar o ID do responsavel como parametro.
+Gerar identificadorUUID com crypto.randomUUID() uma unica vez por processamento.
+Reutilizar esse UUID e o MESMO payload em qualquer tentativa de salvar novamente.
+Nao regerar datas, alterar a ordem dos itens ou campos entre as tentativas.
+A RPC rejeita reutilizacao do UUID com conteudo ou usuario diferentes.
+Uma nova execucao deliberada do confronto gera outro UUID.
+
+p_consulta deve conter:
+{
+  "empresa_nome": "EMPRESA EXEMPLO",
+  "empresa_cnpj": "12345678000199",
+  "competencia_inicio": "2026-11-01",
+  "competencia_fim": "2026-11-30",
+  "cfop": "6105",
+  "arquivo_dominio_nome": "Saidas.xls",
+  "arquivo_sped_nome": "SPED.txt",
+  "versao_algoritmo": "1.0.0"
+}
+
+CNPJ pode ser null se nao estiver disponivel; nao inventar.
+Nome da empresa, periodo, CFOP, nomes dos arquivos e versao sao obrigatorios.
+Datas em ISO YYYY-MM-DD. Use o periodo do registro 0000 do SPED.
+Nao use toISOString() sobre datas locais sem verificar o deslocamento do dia.
+
+Cada elemento de p_resultados deve conter:
+{
+  "numero_nota": "9944",
+  "serie": "3",
+  "modelo": "55",
+  "data_documento": "2026-11-29",
+  "cliente_nome": "CLIENTE EXEMPLO",
+  "chave_nfe": null,
+  "valor_dominio_centavos": 7316,
+  "valor_c100_centavos": 7316,
+  "valor_c190_centavos": 6513,
+  "diferenca_centavos": 803,
+  "situacao": "VALOR_DIVERGENTE_CFOP",
+  "cod_sit_sped": "00",
+  "linha_dominio": 25,
+  "linha_c100": 100,
+  "linhas_c190": [101],
+  "cfops_encontrados": ["6105"]
+}
+
+Exemplo ilustrativo, nao se refere a arquivos novos do usuario.
+Serie "0" e valida e nao pode ser tratada como ausente.
+Todos os valores sao CENTAVOS INTEIROS, dentro de Number.isSafeInteger.
+Ausente = null; zero real = 0. Numeros de notas, series e chaves sao textos.
+Linhas sao positivas e comecam em 1. Campo ausente pode ser null.
+linhas_c190 e cfops_encontrados sao arrays; use [] quando nao houver.
+Nao enviar o arquivo original, base64, texto integral do SPED ou outras operacoes.
+A ordem dos resultados e atribuida pelo banco conforme o array recebido.
+
+diferenca_centavos = (valor_dominio_centavos ?? 0) - (valor_c190_centavos ?? 0).
+Ao faltar o C190 no CFOP escolhido, use valor_c190_centavos = null.
+Nao confundir C190 ausente com C190 existente de valor zero.
+
+Codigos de situacao aceitos, com rotulos na interface:
+CONFERENTE — Conferente
+VALOR_DIVERGENTE_CFOP — Valor divergente no CFOP
+TOTAL_NOTA_DIVERGENTE — Total da nota divergente
+SOMENTE_DOMINIO — Somente no Dominio
+SOMENTE_SPED — Somente no SPED
+CFOP_DIFERENTE_SPED — CFOP diferente no SPED
+CANCELADA_SEM_IMPACTO — Cancelada sem impacto
+CANCELADA_COM_VALOR — Cancelada com valor no Dominio
+MULTIPLOS_CFOPS — Nota com multiplos CFOPs
+DUPLICIDADE_OU_AMBIGUIDADE — Duplicidade ou associacao ambigua
+DENEGADA — Documento denegado
+INUTILIZADA — Numeracao inutilizada
+
+O modelo atual supoe uma linha consolidada por nota/serie no confronto.
+Nao envie linhas duplicadas de imposto como se fossem notas distintas.
+Se uma ambiguidade impedir valores confiaveis, bloqueie o salvamento e explique;
+nao invente valores consolidados para ultrapassar a validacao.
+
+3. TOTAIS E CONTAGENS
+
+A RPC calcula os totais no banco a partir de TODOS os resultados recebidos.
+Nao envie apenas a aba de divergencias ou a pagina visivel.
+Nao confie em totais arbitrarios enviados pelo cliente.
+Apos salvar, leia consultas_sped pelo UUID retornado e use o cabecalho persistido.
+Se houver discrepancia entre resumo da tela e cabecalho salvo, sinalize o problema.
+
+Campos do cabecalho para exibicao:
+id, execucao_id, criado_em, criado_por, responsavel_nome,
+empresa_nome, empresa_cnpj, competencia_inicio, competencia_fim, cfop,
+arquivo_dominio_nome, arquivo_sped_nome, versao_algoritmo,
+quantidade_notas_dominio, quantidade_notas_sped,
+quantidade_divergencias_financeiras, quantidade_revisao,
+quantidade_canceladas_sem_impacto,
+total_dominio_centavos, total_c100_centavos, total_c190_centavos, diferenca_centavos.
+
+Definicoes de totalizacao:
+- Dominio: soma dos valores do Dominio, ignorando null.
+- C190: soma das operacoes no CFOP escolhido.
+- C100: soma do documento completo SOMENTE nas linhas que possuem C190 no CFOP.
+- Quantidade Dominio: linhas com valor_dominio_centavos nao nulo.
+- Quantidade SPED: linhas com valor_c190_centavos nao nulo.
+- Divergencia financeira: diferenca_centavos diferente de zero OU situacao
+  TOTAL_NOTA_DIVERGENTE. Nao usar apenas a diferenca liquida do cabecalho:
+  diferencas positivas e negativas podem se compensar.
+- Revisao: qualquer situacao exceto CONFERENTE e CANCELADA_SEM_IMPACTO.
+- Canceladas sem impacto: situacao CANCELADA_SEM_IMPACTO.
+
+Em notas com varios CFOPs, o C100 inclui a nota inteira. Explique isso na tela.
+Nenhum total e reprocessado ao reabrir um historico antigo.
+
+4. ESTADOS E ERROS
+
+Apos processamento valido: mostrar resultados e iniciar salvamento automatico.
+Exibir "Salvando historico", "Historico salvo" ou "Falha ao salvar".
+Em caso de falha, manter resultados em memoria e permitir nova tentativa.
+Nao anunciar sucesso antes do retorno da RPC.
+Nao tentar INSERT direto como alternativa a erro da RPC.
+
+Limite da RPC: 1 a 100000 resultados. Limites de tamanho de requisicao,
+memoria e timeout do Supabase tambem se aplicam; nao prometer suporte ilimitado.
+Se o envio falhar por tamanho, informar e preservar os dados na tela.
+Nao salvar fragmentos como consultas completas nem dividir em INSERTs independentes.
+
+5. CENTRAL DE HISTORICOS
+
+Transformar /historico-editais em uma central com abas Editais e Dominio x SPED,
+conforme os prompts anteriores, mantendo as rotas antigas funcionando.
+
+Listagem SPED: ler consultas_sped, selecionar apenas as colunas necessarias,
+ordenar por criado_em DESC e id DESC, paginar com range e contagem total.
+Filtros de empresa/CNPJ, competencia, CFOP e divergencia financeira.
+Filtro de divergencia usa quantidade_divergencias_financeiras > 0,
+NAO apenas diferenca_centavos != 0.
+Nao consultar resultados de todos os confrontos na listagem.
+
+Detalhe: consultas_sped por id + resultados_sped por consulta_id.
+Ordenar itens por ordem, paginar com range e garantir recuperacao completa
+para exportacao CSV. Nao limitar silenciosamente a 1000 registros.
+Reabrir o historico nao executa novamente o confronto e nao chama a RPC.
+Sem botoes de editar/excluir nesta etapa.
+Exibir criado_em em America/Sao_Paulo; datas de competencia sem mudar de dia.
+
+6. PRIVACIDADE E VALIDACAO
+
+Arquivos sao lidos localmente, mas resultados sao salvos no Supabase.
+Atualizar o aviso para:
+"Arquivos processados no navegador. Resultados salvos no historico da equipe."
+Nao afirmar que nenhum dado e enviado ao servidor.
+Nao incluir arquivos ou dados fiscais em logs de monitoramento.
+
+Testar com usuario autenticado: gravacao, consulta compartilhada, nova tentativa
+sem duplicacao, bloqueio de payload diferente, rollback de item invalido,
+mais de 1000 resultados, filtros e reabertura completa.
+Testar anonimo: sem leitura e sem gravacao.
+Preservar o funcionamento dos editais e dos demais modulos.
+Se nao houver acesso real ao Supabase, informar que os testes de integracao
+nao foram executados. Nao dizer que o banco foi validado por compilar o frontend.

@@ -3,6 +3,7 @@ import {
   LayoutDashboard, 
   FileSpreadsheet, 
   FileCheck2, 
+  FileDiff,
   Users, 
   History, 
   ChevronLeft, 
@@ -16,7 +17,15 @@ import {
 } from 'lucide-react';
 import { UnicontaLogo } from './ui';
 
-export type AppRoute = 'dashboard' | 'notas' | 'editais' | 'clientes' | 'historico-editais' | 'login';
+export type AppRoute =
+  | 'dashboard'
+  | 'notas'
+  | 'editais'
+  | 'dominio-sped'
+  | 'clientes'
+  | 'historicos'
+  | 'historico-editais'
+  | 'login';
 
 interface SidebarProps {
   currentRoute: AppRoute;
@@ -42,9 +51,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems: { route: AppRoute; label: string; icon: React.ReactNode; badge?: string }[] = [
     { route: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={20} /> },
     { route: 'notas', label: 'Confronto de Notas', icon: <FileSpreadsheet size={20} /> },
-    { route: 'editais', label: 'Confronto de Editais', icon: <FileCheck2 size={20} />, badge: 'Novo' },
+    { route: 'editais', label: 'Confronto de Editais', icon: <FileCheck2 size={20} /> },
+    { route: 'dominio-sped', label: 'Confronto Domínio × SPED', icon: <FileDiff size={20} />, badge: 'Novo' },
     { route: 'clientes', label: 'Base de Clientes', icon: <Users size={20} /> },
-    { route: 'historico-editais', label: 'Histórico de Editais', icon: <History size={20} /> },
+    { route: 'historicos', label: 'Históricos de confrontos', icon: <History size={20} /> },
   ];
 
   const handleItemClick = (route: AppRoute) => {
@@ -93,7 +103,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Navigation List */}
       <nav className="flex-1 py-4 px-2 space-y-1.5 overflow-y-auto">
         {navItems.map((item) => {
-          const isActive = currentRoute === item.route;
+          const isActive =
+            currentRoute === item.route ||
+            (item.route === 'historicos' && currentRoute === 'historico-editais');
+          const activeClass =
+            item.route === 'dominio-sped'
+              ? 'bg-[#780000] text-white shadow-md shadow-red-950/40'
+              : 'bg-blue-600 text-white shadow-md shadow-blue-900/30';
           return (
             <button
               key={item.route}
@@ -102,7 +118,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`
                 w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all group relative
                 ${isActive 
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-900/30' 
+                  ? activeClass
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
                 }
                 ${isCollapsed ? 'justify-center' : 'justify-start'}

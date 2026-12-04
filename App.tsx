@@ -7,7 +7,11 @@ import { DashboardView } from './modules/dashboard/DashboardView';
 import { ConfrontoNotasView } from './modules/notas/ConfrontoNotasView';
 import { ConfrontoEditaisView } from './modules/editais/ConfrontoEditaisView';
 import { ClientesView } from './modules/clientes/ClientesView';
-import { HistoricoEditaisView } from './modules/historico/HistoricoEditaisView';
+import { ConfrontoDominioSpedView } from './modules/sped/ConfrontoDominioSpedView';
+import {
+  HistoricosConfrontosView,
+  HistoricoTab,
+} from './modules/historico/HistoricosConfrontosView';
 import { LoginView } from './modules/auth/LoginView';
 import { SystemConfigMissing } from './components/SystemConfigMissing';
 import { UnicontaLogo } from './components/ui';
@@ -30,15 +34,36 @@ export const App: React.FC = () => {
     const hash = window.location.hash.toLowerCase().replace('#', '').replace('/', '');
 
     if (path.includes('login') || hash.includes('login')) return 'login';
+    if (path.includes('dominio-sped') || hash.includes('dominio-sped')) return 'dominio-sped';
     if (path.includes('notas') || hash.includes('notas')) return 'notas';
-    if (path.includes('editais') || hash.includes('editais')) return 'editais';
+    if (path.includes('editais') && !path.includes('historico')) return 'editais';
     if (path.includes('clientes') || hash.includes('clientes')) return 'clientes';
-    if (path.includes('historico') || hash.includes('historico')) return 'historico-editais';
+    if (path.includes('historico-editais') || hash.includes('historico-editais')) {
+      return 'historico-editais';
+    }
+    if (path.includes('historico') || hash.includes('historico')) return 'historicos';
 
     return 'dashboard';
   };
 
+  const getInitialHistoricoTab = (): HistoricoTab => {
+    if (typeof window === 'undefined') return 'editais';
+    const path = window.location.pathname.toLowerCase();
+    const search = new URLSearchParams(window.location.search);
+    const aba = (search.get('aba') || search.get('tab') || '').toLowerCase();
+    const hash = window.location.hash.toLowerCase();
+
+    if (path.includes('historico-editais') || hash.includes('historico-editais')) {
+      return aba === 'sped' ? 'sped' : 'editais';
+    }
+    if (path.includes('historico-sped') || aba === 'sped' || hash.includes('aba=sped')) {
+      return 'sped';
+    }
+    return 'editais';
+  };
+
   const [currentRoute, setCurrentRoute] = useState<AppRoute>(getInitialRoute);
+  const [historicoTab, setHistoricoTab] = useState<HistoricoTab>(getInitialHistoricoTab);
   
   // Supabase Auth State
   const [user, setUser] = useState<User | null>(null);
@@ -71,7 +96,13 @@ export const App: React.FC = () => {
   // Sync route with browser history
   const handleRouteChange = (newRoute: AppRoute) => {
     setCurrentRoute(newRoute);
-    const targetPath = newRoute === 'dashboard' ? '/' : `/${newRoute}`;
+    let targetPath = newRoute === 'dashboard' ? '/' : `/${newRoute}`;
+    if (newRoute === 'historico-editais') {
+      setHistoricoTab('editais');
+      targetPath = '/historicos?aba=editais';
+    } else if (newRoute === 'historicos') {
+      targetPath = `/historicos?aba=${historicoTab}`;
+    }
     
     try {
       window.history.pushState({ route: newRoute }, '', targetPath);
@@ -80,6 +111,17 @@ export const App: React.FC = () => {
     }
 
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleHistoricoTabChange = (nextTab: HistoricoTab) => {
+    setHistoricoTab(nextTab);
+    setCurrentRoute('historicos');
+    const targetPath = `/historicos?aba=${nextTab}`;
+    try {
+      window.history.pushState({ route: 'historicos', tab: nextTab }, '', targetPath);
+    } catch {
+      window.location.hash = `#historicos?aba=${nextTab}`;
+    }
   };
 
   // Handle Preview Mode Login (only active when isPreviewMode() === true)
@@ -115,6 +157,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const handlePopState = () => {
       setCurrentRoute(getInitialRoute());
+      setHistoricoTab(getInitialHistoricoTab());
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -274,12 +317,19 @@ export const App: React.FC = () => {
             <ConfrontoEditaisView />
           )}
 
+          {currentRoute === 'dominio-sped' && (
+            <ConfrontoDominioSpedView />
+          )}
+
           {currentRoute === 'clientes' && (
             <ClientesView />
           )}
 
-          {currentRoute === 'historico-editais' && (
-            <HistoricoEditaisView />
+          {(currentRoute === 'historicos' || currentRoute === 'historico-editais') && (
+            <HistoricosConfrontosView
+              activeTab={currentRoute === 'historico-editais' ? 'editais' : historicoTab}
+              onTabChange={handleHistoricoTabChange}
+            />
           )}
         </main>
 

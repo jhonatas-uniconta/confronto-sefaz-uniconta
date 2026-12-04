@@ -32,13 +32,25 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       title: 'Confronto de Editais SEFAZ',
       subtitle: 'Intimações, Débitos e Descredenciamentos'
     },
+    'dominio-sped': {
+      title: 'Confronto Domínio × SPED',
+      subtitle: 'Auditoria de Saídas Domínio × SPED EFD ICMS/IPI'
+    },
     clientes: {
       title: 'Base de Clientes',
       subtitle: 'Gerenciamento de Contribuintes e IEs'
     },
+    historicos: {
+      title: 'Históricos de confrontos',
+      subtitle: 'Editais SEFAZ e Confrontos Domínio × SPED'
+    },
     'historico-editais': {
-      title: 'Histórico de Editais',
-      subtitle: 'Consultas e Evidências Salvas'
+      title: 'Históricos de confrontos',
+      subtitle: 'Editais SEFAZ e Confrontos Domínio × SPED'
+    },
+    login: {
+      title: 'Acesso ao Portal',
+      subtitle: 'Uniconta Assessoria Contábil'
     }
   };
 

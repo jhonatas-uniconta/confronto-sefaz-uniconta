@@ -6,10 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "esbuild tests/dominioSped.test.ts --bundle --platform=node --format=esm --packages=external --outfile=tests/.tmp.test.mjs && node --test tests/.tmp.test.mjs && rm -f tests/.tmp.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",
+    "cfb": "^1.2.2",
     "jspdf": "^2.5.1",
     "jspdf-autotable": "^3.8.2",
     "lucide-react": "^0.344.0",
