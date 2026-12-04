@@ -25,6 +25,8 @@ import { parseSpedTxt } from '../../services/spedParserService';
 import {
   confrontarDominioSped,
   formatIsoDateBr,
+  isDocumentoSemValorCfopNaoIdentificado,
+  isRevisionItem,
 } from '../../services/dominioSpedConfrontoService';
 import {
   sanitizeResultadosPayload,
@@ -477,7 +479,13 @@ export const ConfrontoDominioSpedView: React.FC = () => {
             cfop={executionResult.consulta.cfop}
             empresaNome={executionResult.consulta.empresa_nome}
             csvFileName={`confronto_dominio_sped_${executionResult.consulta.cfop}_${executionResult.consulta.competencia_inicio}.csv`}
-            defaultFilter="revisao"
+            defaultFilter={
+              executionResult.resultados.some(
+                (r) => isRevisionItem(r) && !isDocumentoSemValorCfopNaoIdentificado(r)
+              )
+                ? 'revisao'
+                : 'todas'
+            }
           />
         </div>
       )}

@@ -72,6 +72,39 @@ export function isRevisionItem(item: Pick<SpedResultadoPayload, 'situacao'>): bo
   return item.situacao !== 'CONFERENTE' && item.situacao !== 'CANCELADA_SEM_IMPACTO';
 }
 
+export function isDocumentoSemValorCfopNaoIdentificado(
+  item: Pick<
+    SpedResultadoPayload,
+    | 'valor_dominio_centavos'
+    | 'valor_c100_centavos'
+    | 'valor_c190_centavos'
+    | 'diferenca_centavos'
+    | 'situacao'
+    | 'cod_sit_sped'
+    | 'linha_c100'
+    | 'cfops_encontrados'
+  >
+): boolean {
+  const codSit = typeof item.cod_sit_sped === 'string' ? item.cod_sit_sped.trim() : '';
+  const compatibleStatus =
+    (item.situacao === 'CANCELADA_SEM_IMPACTO' && (codSit === '02' || codSit === '03')) ||
+    (item.situacao === 'DENEGADA' && codSit === '04') ||
+    (item.situacao === 'INUTILIZADA' && codSit === '05');
+
+  return (
+    item.valor_dominio_centavos === null &&
+    item.valor_c100_centavos === null &&
+    item.valor_c190_centavos === null &&
+    item.diferenca_centavos === 0 &&
+    typeof item.linha_c100 === 'number' &&
+    Number.isSafeInteger(item.linha_c100) &&
+    item.linha_c100 > 0 &&
+    Array.isArray(item.cfops_encontrados) &&
+    item.cfops_encontrados.length === 0 &&
+    compatibleStatus
+  );
+}
+
 /**
  * Calcula o resumo consolidado usando exatamente as mesmas definições do banco (Contrato v1).
  */
@@ -203,7 +236,8 @@ export function confrontarDominioSped(params: {
   }
 
   // Escopo do Domínio: filtrar pelo CFOP selecionado caso a planilha contenha coluna CFOP,
-  // preservando linhas sem CFOP (ex.: canceladas com 0,00) que correspondam a notas válidas/especiais do SPED
+  // preservando linhas sem CFOP (ex.: canceladas com 0,00) apenas quando corresponderem
+  // a notas do CFOP selecionado ou a documentos especiais no SPED sem C190 de outro CFOP.
   const specialOrTargetSpedKeys = new Set<string>();
   for (const c100 of sped.c100Saidas) {
     const isSpecial =
@@ -212,7 +246,8 @@ export function confrontarDominioSped(params: {
       c100.codSit === '04' ||
       c100.codSit === '05';
     const hasTarget = c100.c190List.some((x) => x.cfop === targetCfop);
-    if (isSpecial || hasTarget) {
+    const hasNoC190 = c100.c190List.length === 0;
+    if (hasTarget || (isSpecial && hasNoC190)) {
       specialOrTargetSpedKeys.add(makeDocKey(c100.numeroNota, c100.serie));
     }
   }
@@ -281,16 +316,17 @@ export function confrontarDominioSped(params: {
       continue;
     }
     if (c100List.length > 1) {
-      // Só inclui duplicidade no SPED se alguma ocorrência envolver o CFOP alvo ou status especial
-      const touchesTargetOrSpecial = c100List.some(
-        (c) =>
-          c.c190List.some((x) => x.cfop === targetCfop) ||
+      // Inclui duplicidade no SPED se envolver o CFOP alvo ou documento especial sem C190 de outro CFOP
+      const touchesTargetOrUnidentifiedSpecial = c100List.some((c) => {
+        const hasTarget = c.c190List.some((x) => x.cfop === targetCfop);
+        const isSpecial =
           c.codSit === '02' ||
           c.codSit === '03' ||
           c.codSit === '04' ||
-          c.codSit === '05'
-      );
-      if (touchesTargetOrSpecial) {
+          c.codSit === '05';
+        return hasTarget || (isSpecial && c.c190List.length === 0);
+      });
+      if (touchesTargetOrUnidentifiedSpecial) {
         allRelevantKeys.add(k);
       }
       continue;
@@ -302,7 +338,10 @@ export function confrontarDominioSped(params: {
       onlyC100.codSit === '04' ||
       onlyC100.codSit === '05';
     const hasTargetCfop = onlyC100.c190List.some((c) => c.cfop === targetCfop);
-    if (isSpecialStatus || hasTargetCfop) {
+    const hasAnyC190 = onlyC100.c190List.length > 0;
+    // Documentos comprovadamente de outro CFOP (com C190 sem targetCfop) ficam fora do confronto.
+    // Documentos especiais sem C190 (CFOP não identificado) permanecem como observação documental.
+    if (hasTargetCfop || (isSpecialStatus && !hasAnyC190)) {
       allRelevantKeys.add(k);
     }
   }
@@ -481,7 +520,7 @@ export function confrontarDominioSped(params: {
       situacao = 'DUPLICIDADE_OU_AMBIGUIDADE';
     }
 
-    resultados.push({
+    const candidateItem: SpedResultadoViewItem = {
       numero_nota: numeroNota,
       serie,
       modelo: firstSped?.codMod ?? null,
@@ -499,7 +538,13 @@ export function confrontarDominioSped(params: {
       linhas_c190: linhasC190,
       cfops_encontrados: uniqueCfops,
       observacao,
-    });
+    };
+
+    if (!candidateItem.observacao && isDocumentoSemValorCfopNaoIdentificado(candidateItem)) {
+      candidateItem.observacao = `Documento sem valor - CFOP não identificado (observação documental; CFOP ${targetCfop} é apenas o filtro da consulta)`;
+    }
+
+    resultados.push(candidateItem);
   }
 
   if (resultados.length === 0) {
@@ -589,12 +634,24 @@ export function buildConfrontoSpedCsvContent(
     'Linha Domínio',
     'Linha C100',
     'Linhas C190',
+    'Filtro CFOP da Consulta',
+    'Enquadramento / Observação Documental',
   ]
     .map((h) => sanitizeCsvTextCell(h))
     .join(';');
 
-  const lines = resultados.map((r) =>
-    [
+  const lines = resultados.map((r) => {
+    const isDocSemValor = isDocumentoSemValorCfopNaoIdentificado(r);
+    const situacaoText = isDocSemValor
+      ? `Documento sem valor - CFOP não identificado (${SITUACAO_SPED_LABELS[r.situacao] || r.situacao})`
+      : SITUACAO_SPED_LABELS[r.situacao] || r.situacao;
+    const obsText = isDocSemValor
+      ? `Observação documental sem impacto nos totais; CFOP ${cfop} no cabeçalho é apenas o filtro da consulta e não atribuição fiscal individual (C190 ausente).`
+      : r.cfops_encontrados && r.cfops_encontrados.length === 0 && r.valor_c190_centavos === null
+        ? `CFOP não identificado no SPED; CFOP ${cfop} é apenas o filtro da consulta.`
+        : `Confronto filtrado pelo CFOP ${cfop}.`;
+
+    return [
       sanitizeCsvTextCell(r.numero_nota),
       sanitizeCsvTextCell(r.serie),
       sanitizeCsvTextCell(r.modelo || ''),
@@ -605,14 +662,16 @@ export function buildConfrontoSpedCsvContent(
       formatCentsForCsv(r.valor_c100_centavos),
       formatCentsForCsv(r.valor_c190_centavos),
       formatCentsForCsv(r.diferenca_centavos),
-      sanitizeCsvTextCell(SITUACAO_SPED_LABELS[r.situacao] || r.situacao),
+      sanitizeCsvTextCell(situacaoText),
       sanitizeCsvTextCell(r.cod_sit_sped || ''),
       sanitizeCsvTextCell((r.cfops_encontrados || []).join(', ')),
       r.linha_dominio !== null ? String(r.linha_dominio) : '',
       r.linha_c100 !== null ? String(r.linha_c100) : '',
       sanitizeCsvTextCell((r.linhas_c190 || []).join(', ')),
-    ].join(';')
-  );
+      sanitizeCsvTextCell(cfop),
+      sanitizeCsvTextCell(obsText),
+    ].join(';');
+  });
 
   return '\uFEFF' + [header, ...lines].join('\r\n');
 }

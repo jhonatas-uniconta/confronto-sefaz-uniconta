@@ -26,6 +26,8 @@ import {
   formatCentsBr,
   formatIsoDateBr,
   formatTimestampSaoPaulo,
+  isDocumentoSemValorCfopNaoIdentificado,
+  isRevisionItem,
 } from '../../services/dominioSpedConfrontoService';
 import { formatCNPJ } from '../../utils';
 import { Button } from '../../components/ui';
@@ -201,7 +203,11 @@ export const HistoricoSpedTab: React.FC = () => {
           empresaNome={header.empresa_nome}
           csvFileName={`historico_sped_${header.cfop}_${header.competencia_inicio}.csv`}
           defaultFilter={
-            header.quantidade_revisao > 0 ? 'revisao' : 'todas'
+            resultados.some(
+              (r) => isRevisionItem(r) && !isDocumentoSemValorCfopNaoIdentificado(r)
+            )
+              ? 'revisao'
+              : 'todas'
           }
         />
       </div>

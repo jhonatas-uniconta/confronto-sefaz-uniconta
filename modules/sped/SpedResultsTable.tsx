@@ -18,6 +18,7 @@ import {
   downloadConfrontoSpedCsv,
   formatCentsBr,
   formatIsoDateBr,
+  isDocumentoSemValorCfopNaoIdentificado,
   isFinancialDivergenceItem,
   isRevisionItem,
 } from '../../services/dominioSpedConfrontoService';
@@ -28,6 +29,7 @@ export type SpedResultFilterMode =
   | 'financeiras'
   | 'todas'
   | 'conferentes'
+  | 'observacoes'
   | 'canceladas';
 
 interface SpedResultsTableProps {
@@ -76,23 +78,35 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
   const itemsPerPage = 50;
 
   useEffect(() => {
+    setFilterMode(defaultFilter);
     setCurrentPage(1);
-  }, [filterMode, searchText, resultados]);
+  }, [defaultFilter, resultados]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [filterMode, searchText]);
 
   const counts = useMemo(() => {
     let revisao = 0;
     let financeiras = 0;
     let conferentes = 0;
+    let observacoes = 0;
     let canceladas = 0;
     for (const r of resultados) {
-      if (isRevisionItem(r)) revisao++;
+      const isDocSemValor = isDocumentoSemValorCfopNaoIdentificado(r);
+      if (isDocSemValor) {
+        observacoes++;
+      } else if (isRevisionItem(r)) {
+        revisao++;
+      }
       if (isFinancialDivergenceItem(r)) financeiras++;
       if (r.situacao === 'CONFERENTE') conferentes++;
       if (
-        r.situacao === 'CANCELADA_SEM_IMPACTO' ||
-        r.situacao === 'CANCELADA_COM_VALOR' ||
-        r.situacao === 'DENEGADA' ||
-        r.situacao === 'INUTILIZADA'
+        !isDocSemValor &&
+        (r.situacao === 'CANCELADA_SEM_IMPACTO' ||
+          r.situacao === 'CANCELADA_COM_VALOR' ||
+          r.situacao === 'DENEGADA' ||
+          r.situacao === 'INUTILIZADA')
       ) {
         canceladas++;
       }
@@ -102,6 +116,7 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
       revisao,
       financeiras,
       conferentes,
+      observacoes,
       canceladas,
     };
   }, [resultados]);
@@ -109,27 +124,35 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
   const filteredRows = useMemo(() => {
     const term = searchText.trim().toLowerCase();
     return resultados.filter((r) => {
-      if (filterMode === 'revisao' && !isRevisionItem(r)) return false;
+      const isDocSemValor = isDocumentoSemValorCfopNaoIdentificado(r);
+      if (filterMode === 'revisao' && (!isRevisionItem(r) || isDocSemValor)) return false;
       if (filterMode === 'financeiras' && !isFinancialDivergenceItem(r)) return false;
       if (filterMode === 'conferentes' && r.situacao !== 'CONFERENTE') return false;
+      if (filterMode === 'observacoes' && !isDocSemValor) return false;
       if (
         filterMode === 'canceladas' &&
-        r.situacao !== 'CANCELADA_SEM_IMPACTO' &&
-        r.situacao !== 'CANCELADA_COM_VALOR' &&
-        r.situacao !== 'DENEGADA' &&
-        r.situacao !== 'INUTILIZADA'
+        (isDocSemValor ||
+          (r.situacao !== 'CANCELADA_SEM_IMPACTO' &&
+            r.situacao !== 'CANCELADA_COM_VALOR' &&
+            r.situacao !== 'DENEGADA' &&
+            r.situacao !== 'INUTILIZADA'))
       ) {
         return false;
       }
 
       if (!term) return true;
       const label = (SITUACAO_SPED_LABELS[r.situacao] || r.situacao).toLowerCase();
+      const docSemValorTerm = isDocSemValor
+        ? 'documento sem valor - cfop não identificado cfop nao identificado'
+        : '';
       return (
         r.numero_nota.toLowerCase().includes(term) ||
         r.serie.toLowerCase().includes(term) ||
         (r.cliente_nome && r.cliente_nome.toLowerCase().includes(term)) ||
         (r.chave_nfe && r.chave_nfe.toLowerCase().includes(term)) ||
-        label.includes(term)
+        (r.cod_sit_sped && r.cod_sit_sped.toLowerCase().includes(term)) ||
+        label.includes(term) ||
+        docSemValorTerm.includes(term)
       );
     });
   }, [resultados, filterMode, searchText]);
@@ -150,7 +173,7 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <span className="text-xs font-medium text-slate-500 block">
-            Total Domínio ({summary.quantidadeNotasDominio} notas)
+            Total Domínio ({summary.quantidadeNotasDominio} notas com valor)
           </span>
           <span className="mt-1 text-xl font-bold text-slate-900 tabular-nums font-mono block">
             {formatCentsBr(summary.totalDominioCentavos)}
@@ -174,7 +197,7 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
 
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <span className="text-xs font-medium text-slate-500 block">
-            Total SPED C190 ({summary.quantidadeNotasSped} notas)
+            Total SPED C190 ({summary.quantidadeNotasSped} notas com C190)
           </span>
           <span className="mt-1 text-xl font-bold text-slate-900 tabular-nums font-mono block">
             {formatCentsBr(summary.totalC190Centavos)}
@@ -203,23 +226,31 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
           </span>
           <span className="mt-1 text-[11px] text-slate-600 block tabular-nums">
             {summary.quantidadeDivergenciasFinanceiras} divergência(s) financeira(s) ·{' '}
-            {summary.quantidadeCanceladasSemImpacto} cancelada(s) sem impacto
+            {counts.observacoes} obs. documental(is) sem valor
           </span>
         </div>
       </div>
 
-      {/* Nota explicativa sobre C100 x C190 e resumo de contagens */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-600">
+      {/* Nota explicativa sobre C100 x C190, filtro CFOP e observações documentais */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-600">
         <div className="flex items-start gap-2">
           <Info size={15} className="text-[#780000] shrink-0 mt-0.5" />
-          <span>
-            Em notas com múltiplos CFOPs, o registro <strong className="text-slate-800">C100</strong>{' '}
-            reflete o valor total do documento fiscal, enquanto o confronto do CFOP{' '}
-            <strong className="text-slate-800">{cfop}</strong> compara o Domínio contra o{' '}
-            <strong className="text-slate-800">C190</strong> correspondente.
-          </span>
+          <div className="space-y-0.5">
+            <span className="block">
+              Em notas com múltiplos CFOPs, o registro <strong className="text-slate-800">C100</strong>{' '}
+              reflete o valor total do documento fiscal, enquanto o confronto do CFOP{' '}
+              <strong className="text-slate-800">{cfop}</strong> compara o Domínio contra o{' '}
+              <strong className="text-slate-800">C190</strong> correspondente.
+            </span>
+            <span className="block text-[11px] text-slate-500">
+              O CFOP <strong className="text-slate-700">{cfop}</strong> no cabeçalho indica o{' '}
+              <strong className="text-slate-700">filtro da consulta</strong>, não uma atribuição fiscal
+              individual. Documentos sem valor e sem C190 no SPED ficam separados como observação
+              documental (CFOP não identificado) e não entram nos totais monetários nem como notas faltantes.
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-3 shrink-0 tabular-nums text-slate-700 font-medium">
+        <div className="flex flex-wrap items-center gap-3 shrink-0 tabular-nums text-slate-700 font-medium">
           <span className="inline-flex items-center gap-1">
             <CheckCircle2 size={13} className="text-emerald-600" />
             Conferentes: {summary.totalConferentes}
@@ -227,7 +258,11 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
           <span aria-hidden="true">·</span>
           <span className="inline-flex items-center gap-1">
             <AlertTriangle size={13} className="text-amber-600" />
-            Em revisão: {summary.quantidadeRevisao}
+            Em revisão: {counts.revisao}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1 text-slate-600">
+            Obs. documentais: {counts.observacoes}
           </span>
         </div>
       </div>
@@ -282,6 +317,17 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setFilterMode('observacoes')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                filterMode === 'observacoes'
+                  ? 'bg-[#780000] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Obs. Documentais ({counts.observacoes})
+            </button>
+            <button
+              type="button"
               onClick={() => setFilterMode('canceladas')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 filterMode === 'canceladas'
@@ -289,7 +335,7 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Canceladas / Outras ({counts.canceladas})
+              Canceladas c/ Valor ({counts.canceladas})
             </button>
           </div>
 
@@ -352,6 +398,7 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
               ) : (
                 paginatedRows.map((row, index) => {
                   const hasFinDiv = isFinancialDivergenceItem(row);
+                  const isDocSemValor = isDocumentoSemValorCfopNaoIdentificado(row);
                   const situacaoLabel = SITUACAO_SPED_LABELS[row.situacao] || row.situacao;
                   return (
                     <tr
@@ -396,20 +443,31 @@ export const SpedResultsTable: React.FC<SpedResultsTableProps> = ({
                       <td className="px-3 py-2.5">
                         <div className="flex flex-col gap-0.5">
                           <span
-                            className={`inline-flex items-center w-fit px-2 py-0.5 rounded border text-[11px] font-semibold ${getSituacaoStyle(
-                              row.situacao
-                            )}`}
+                            className={`inline-flex items-center w-fit px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                              isDocSemValor
+                                ? 'bg-slate-100 text-slate-700 border-slate-200'
+                                : getSituacaoStyle(row.situacao)
+                            }`}
                           >
-                            {situacaoLabel}
+                            {isDocSemValor
+                              ? 'Documento sem valor - CFOP não identificado'
+                              : situacaoLabel}
                           </span>
-                          {row.cfops_encontrados.length > 0 &&
+                          {isDocSemValor && (
+                            <span className="text-[10px] text-slate-500">
+                              {situacaoLabel} (COD_SIT {row.cod_sit_sped}) · CFOP real não preenchido
+                            </span>
+                          )}
+                          {!isDocSemValor &&
+                            row.cfops_encontrados.length > 0 &&
                             (row.situacao === 'MULTIPLOS_CFOPS' ||
                               row.situacao === 'CFOP_DIFERENTE_SPED') && (
                               <span className="text-[10px] text-slate-500 font-mono">
                                 CFOPs: {row.cfops_encontrados.join(', ')}
                               </span>
                             )}
-                          {row.observacao &&
+                          {!isDocSemValor &&
+                            row.observacao &&
                             row.situacao !== 'MULTIPLOS_CFOPS' &&
                             row.situacao !== 'CFOP_DIFERENTE_SPED' && (
                               <span className="text-[10px] text-slate-500">

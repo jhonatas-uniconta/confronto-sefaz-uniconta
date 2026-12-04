@@ -18,10 +18,12 @@ import {
   confrontarDominioSped,
   formatIsoDateBr,
   formatTimestampSaoPaulo,
+  isDocumentoSemValorCfopNaoIdentificado,
   sanitizeCsvTextCell,
 } from '../services/dominioSpedConfrontoService';
 import {
   getConsultaSpedDetalhe,
+  isValidDocumentoSemValorSped,
   listConsultasSped,
   sanitizeResultadosPayload,
   saveConfrontoSpedRpc,
@@ -689,20 +691,31 @@ test('preserva zero estrito, null ausente e valores positivos no payload exato d
   assert.equal(byNota('103').diferenca_centavos, 3000);
 });
 
-test('bloqueia antes da RPC quando valor_dominio_centavos e valor_c100_centavos são ambos null, identificando nota, série e situação', async () => {
+test('aceita canceladas 02/03, denegada 04 e inutilizada 05 sem valores com origem real no C100, separa CFOP desconhecido e exclui outro CFOP comprovado', async () => {
   const domAoa: any[][] = [
-    ['EMPRESA: EMPRESA VALIDACAO LTDA', '', '', 'CNPJ: 12.345.678/0001-99'],
+    ['EMPRESA: EMPRESA DOC SEM VALOR LTDA', '', '', 'CNPJ: 12.345.678/0001-99'],
     ['Período: 01/11/2026 a 30/11/2026'],
     ['Nota', 'Série', 'Emissão', 'Cliente', 'CFOP', 'Valor Contábil'],
-    ['10', '1', '10/11/2026', 'CLIENTE NORMAL', '6105', '100,00'],
+    ['10', '1', '10/11/2026', 'CLIENTE REGULAR', '6105', '100,00'],
   ];
 
-  // Nota 2001 (cancelada 02) sem Domínio e sem VL_DOC no SPED -> ambos null
+  // Notas no SPED:
+  // - 10 (00, CFOP 6105): regular 100,00
+  // - 2001 (02, sem VL_DOC, sem C190): cancelada sem valor / CFOP não identificado -> aceita e separada
+  // - 2002 (03, sem VL_DOC, sem C190): cancelada extemporânea sem valor -> aceita e separada
+  // - 2003 (04, sem VL_DOC, sem C190): denegada sem valor -> aceita e separada
+  // - 2004 (05, sem VL_DOC, sem C190): inutilizada sem valor -> aceita e separada
+  // - 2005 (02, com C190 CFOP 5102): comprovadamente fora do CFOP 6105 -> fica fora do confronto!
   const spedTxt = [
-    '|0000|018|0|01112026|30112026|EMPRESA VALIDACAO LTDA|12345678000199||PE|',
+    '|0000|018|0|01112026|30112026|EMPRESA DOC SEM VALOR LTDA|12345678000199||PE|',
     '|C100|1|0|P1|55|00|1|10||10112026|10112026|100,00|',
     '|C190|000|6105|12|100,00|',
     '|C100|1|0||55|02|3|2001||15112026|||',
+    '|C100|1|0||55|03|1|2002||16112026|||',
+    '|C100|1|0||55|04|1|2003||17112026|||',
+    '|C100|1|0||55|05|1|2004||18112026|||',
+    '|C100|1|0||55|02|1|2005||19112026|||',
+    '|C190|000|5102|0|0,00|',
   ].join('\n');
 
   const execRes = confrontarDominioSped({
@@ -713,28 +726,145 @@ test('bloqueia antes da RPC quando valor_dominio_centavos e valor_c100_centavos 
     arquivoSpedNome: 'SPED.txt',
   });
 
-  // Nunca descarta a nota nem inventa 0
-  const cancelada = execRes.resultados.find((r) => r.numero_nota === '2001');
-  assert.ok(cancelada);
-  assert.equal(cancelada.valor_dominio_centavos, null);
-  assert.equal(cancelada.valor_c100_centavos, null);
-  assert.equal(cancelada.situacao, 'CANCELADA_SEM_IMPACTO');
+  assert.equal(execRes.hasBlockingAmbiguity, false);
 
+  // Nota 2005 (CFOP 5102) fica fora do confronto do CFOP 6105
+  assert.equal(execRes.resultados.some((r) => r.numero_nota === '2005'), false);
+  assert.equal(execRes.resultados.length, 5);
+
+  // Totais e contagens de notas com valores permanecem intactos (somente nota 10 entra)
+  assert.equal(execRes.summary.quantidadeNotasDominio, 1);
+  assert.equal(execRes.summary.quantidadeNotasSped, 1);
+  assert.equal(execRes.summary.totalDominioCentavos, 10000);
+  assert.equal(execRes.summary.totalC100Centavos, 10000);
+  assert.equal(execRes.summary.totalC190Centavos, 10000);
+  assert.equal(execRes.summary.diferencaCentavos, 0);
+  assert.equal(execRes.summary.quantidadeDivergenciasFinanceiras, 0);
+
+  const docsSemValor = execRes.resultados.filter(isDocumentoSemValorCfopNaoIdentificado);
+  assert.equal(docsSemValor.length, 4);
+
+  for (const doc of docsSemValor) {
+    assert.equal(doc.valor_dominio_centavos, null);
+    assert.equal(doc.valor_c100_centavos, null);
+    assert.equal(doc.valor_c190_centavos, null);
+    assert.equal(doc.diferenca_centavos, 0);
+    assert.deepEqual(doc.cfops_encontrados, []); // Nunca atribui 6105 automaticamente
+    assert.ok(doc.linha_c100 && doc.linha_c100 > 0);
+    assert.equal(isValidDocumentoSemValorSped(doc).valid, true);
+  }
+
+  // Envia com sucesso via RPC sem inventar valores nem alterar linhas
   const { client, rpcCalls } = createRpcCapturingClient();
+  const sanitized = sanitizeResultadosPayload(execRes.resultados);
   const saveRes = await saveConfrontoSpedRpc({
-    execucaoId: 'exec-both-null',
+    execucaoId: 'exec-doc-sem-valor-ok',
     consulta: execRes.consulta,
-    resultados: sanitizeResultadosPayload(execRes.resultados),
+    resultados: sanitized,
     client,
   });
 
-  assert.equal(saveRes.success, false);
-  assert.equal(rpcCalls.length, 0);
-  assert.ok(saveRes.error);
-  assert.match(saveRes.error, /2001/);
-  assert.match(saveRes.error, /Série "3"/);
-  assert.match(saveRes.error, /CANCELADA_SEM_IMPACTO/);
-  assert.match(saveRes.error, /resultados_sped_check/);
+  assert.equal(saveRes.success, true);
+  assert.equal(rpcCalls.length, 1);
+
+  // Recuperação da separação a partir dos resultados salvos (sem campo observacao em memória)
+  const persistedSim = sanitized.map((r) => ({ ...r }));
+  assert.equal(persistedSim.filter(isDocumentoSemValorCfopNaoIdentificado).length, 4);
+
+  // Exportação CSV coerente: CFOPs vazio nas observações, explica filtro da consulta e valores coerentes
+  const csv = buildConfrontoSpedCsvContent(sanitized, '6105');
+  assert.ok(csv.includes('Filtro CFOP da Consulta;Enquadramento / Observação Documental'));
+  assert.ok(csv.includes('Documento sem valor - CFOP não identificado (Cancelada sem impacto)'));
+  assert.ok(csv.includes('Documento sem valor - CFOP não identificado (Documento denegado)'));
+  assert.ok(csv.includes('Documento sem valor - CFOP não identificado (Numeração inutilizada)'));
+  assert.ok(csv.includes('CFOP 6105 no cabeçalho é apenas o filtro da consulta'));
+});
+
+test('bloqueia antes da RPC quando ambos nulos não comprovam documento sem valor válido (situação regular, código incompatível/ausente, linha ausente ou C190 existente)', async () => {
+  const baseRow = {
+    numero_nota: '3001',
+    serie: '1',
+    modelo: '55',
+    data_documento: '2026-11-10',
+    cliente_nome: null,
+    chave_nfe: null,
+    valor_dominio_centavos: null,
+    valor_c100_centavos: null,
+    valor_c190_centavos: null,
+    diferenca_centavos: 0,
+    situacao: 'CANCELADA_SEM_IMPACTO' as const,
+    cod_sit_sped: '02',
+    linha_dominio: null,
+    linha_c100: 12,
+    linhas_c190: [],
+    cfops_encontrados: [],
+  };
+
+  const invalidCases: Array<{ label: string; row: any }> = [
+    {
+      label: 'situação regular com ambos nulos',
+      row: { ...baseRow, numero_nota: '3001', situacao: 'CONFERENTE', cod_sit_sped: '00' },
+    },
+    {
+      label: 'SOMENTE_SPED com ambos nulos',
+      row: { ...baseRow, numero_nota: '3002', situacao: 'SOMENTE_SPED', cod_sit_sped: '00' },
+    },
+    {
+      label: 'COD_SIT incompatível (CANCELADA_SEM_IMPACTO com 04)',
+      row: { ...baseRow, numero_nota: '3003', situacao: 'CANCELADA_SEM_IMPACTO', cod_sit_sped: '04' },
+    },
+    {
+      label: 'COD_SIT ausente (DENEGADA com null)',
+      row: { ...baseRow, numero_nota: '3004', situacao: 'DENEGADA', cod_sit_sped: null },
+    },
+    {
+      label: 'COD_SIT incompatível (INUTILIZADA com 02)',
+      row: { ...baseRow, numero_nota: '3005', situacao: 'INUTILIZADA', cod_sit_sped: '02' },
+    },
+    {
+      label: 'linha_c100 ausente',
+      row: { ...baseRow, numero_nota: '3006', linha_c100: null },
+    },
+    {
+      label: 'linha_c100 zero ou negativa',
+      row: { ...baseRow, numero_nota: '3007', linha_c100: 0 },
+    },
+    {
+      label: 'C190 existente com valor 0 e ambos principais nulos',
+      row: { ...baseRow, numero_nota: '3008', valor_c190_centavos: 0 },
+    },
+    {
+      label: 'C190 existente positivo e diferenca diferente de zero',
+      row: { ...baseRow, numero_nota: '3009', valor_c190_centavos: 500, diferenca_centavos: -500 },
+    },
+  ];
+
+  for (const tc of invalidCases) {
+    const val = validateResultadosForRpc([tc.row]);
+    assert.equal(val.valid, false, `Esperava bloqueio para: ${tc.label}`);
+    assert.ok(val.errorMessage?.includes(tc.row.numero_nota), tc.label);
+    assert.ok(val.errorMessage?.includes(`Série "${tc.row.serie}"`), tc.label);
+    assert.ok(val.errorMessage?.includes(tc.row.situacao), tc.label);
+
+    const { client, rpcCalls } = createRpcCapturingClient();
+    const res = await saveConfrontoSpedRpc({
+      execucaoId: `exec-block-${tc.row.numero_nota}`,
+      consulta: {
+        empresa_nome: 'EMPRESA TESTE',
+        empresa_cnpj: '12345678000199',
+        competencia_inicio: '2026-11-01',
+        competencia_fim: '2026-11-30',
+        cfop: '6105',
+        arquivo_dominio_nome: 'Saidas.xlsx',
+        arquivo_sped_nome: 'SPED.txt',
+        versao_algoritmo: '1.0.0',
+      },
+      resultados: [tc.row],
+      client,
+    });
+    assert.equal(res.success, false, `RPC deveria ser bloqueada para: ${tc.label}`);
+    assert.equal(rpcCalls.length, 0, `RPC não deveria ser chamada para: ${tc.label}`);
+  }
 });
 
 test('rejeita campo monetário inválido sem substituir por zero nem chamar a RPC', async () => {

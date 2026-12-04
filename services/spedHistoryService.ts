@@ -111,11 +111,61 @@ function isValidNullableSafeInt(value: unknown): value is number | null | undefi
 }
 
 /**
+ * Verifica se o item com ambos valor_dominio_centavos e valor_c100_centavos nulos
+ * atende integralmente à restrição resultados_sped_valores_ou_documento_sem_valor_check:
+ * - linha_c100 é inteiro positivo (registro C100 realmente lido no SPED)
+ * - valor_c190_centavos é null
+ * - diferenca_centavos é 0
+ * - situacao e cod_sit_sped são compatíveis:
+ *   CANCELADA_SEM_IMPACTO ('02' | '03'), DENEGADA ('04'), INUTILIZADA ('05')
+ */
+export function isValidDocumentoSemValorSped(item: SpedResultadoPayload): {
+  valid: boolean;
+  failureReasons: string[];
+} {
+  const failureReasons: string[] = [];
+
+  if (
+    typeof item?.linha_c100 !== 'number' ||
+    !Number.isSafeInteger(item.linha_c100) ||
+    item.linha_c100 <= 0
+  ) {
+    failureReasons.push('linha_c100 ausente ou não positiva');
+  }
+
+  if (item?.valor_c190_centavos !== null && item?.valor_c190_centavos !== undefined) {
+    failureReasons.push('valor_c190_centavos deve ser null');
+  }
+
+  if (item?.diferenca_centavos !== 0) {
+    failureReasons.push('diferenca_centavos deve ser 0');
+  }
+
+  const codSit = typeof item?.cod_sit_sped === 'string' ? item.cod_sit_sped.trim() : '';
+  const situacao = item?.situacao;
+  const compatible =
+    (situacao === 'CANCELADA_SEM_IMPACTO' && (codSit === '02' || codSit === '03')) ||
+    (situacao === 'DENEGADA' && codSit === '04') ||
+    (situacao === 'INUTILIZADA' && codSit === '05');
+
+  if (!compatible) {
+    failureReasons.push(
+      `situação "${String(situacao ?? '')}" incompatível com COD_SIT "${codSit || '(ausente)'}"`
+    );
+  }
+
+  return {
+    valid: failureReasons.length === 0,
+    failureReasons,
+  };
+}
+
+/**
  * Valida todos os itens de p_resultados antes da chamada RPC salvar_confronto_sped:
  * - Garante que campos monetários não sejam inválidos (NaN, float, string, etc.)
  * - Garante diferenca_centavos consistente com (valor_dominio_centavos ?? 0) - (valor_c190_centavos ?? 0)
- * - Valida a restrição resultados_sped_check: valor_dominio_centavos IS NOT NULL OR valor_c100_centavos IS NOT NULL
- * Nunca descarta notas nem inventa valores zero ausentes.
+ * - Valida a restrição resultados_sped_valores_ou_documento_sem_valor_check
+ * Nunca descarta notas nem inventa linha, código de situação ou valores zero ausentes.
  */
 export function validateResultadosForRpc(
   resultados: SpedResultadoPayload[]
@@ -210,19 +260,22 @@ export function validateResultadosForRpc(
       }
     }
 
-    if (domValid && c100Valid) {
+    if (domValid && c100Valid && c190Valid && diffValid) {
       const domAbsent =
         item.valor_dominio_centavos === null || item.valor_dominio_centavos === undefined;
       const c100Absent =
         item.valor_c100_centavos === null || item.valor_c100_centavos === undefined;
       if (domAbsent && c100Absent) {
-        issues.push({
-          index: i,
-          numero_nota: numeroNota,
-          serie,
-          situacao: situacaoRaw,
-          reason: `${idPrefix}: valor_dominio_centavos e valor_c100_centavos estão ambos ausentes (null), violando a restrição resultados_sped_check.`,
-        });
+        const docSemValorCheck = isValidDocumentoSemValorSped(item);
+        if (!docSemValorCheck.valid) {
+          issues.push({
+            index: i,
+            numero_nota: numeroNota,
+            serie,
+            situacao: situacaoRaw,
+            reason: `${idPrefix}: valor_dominio_centavos e valor_c100_centavos estão ambos ausentes (null) sem comprovação documental válida (${docSemValorCheck.failureReasons.join('; ')}).`,
+          });
+        }
       }
     }
   }
